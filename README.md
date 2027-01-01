@@ -7,6 +7,8 @@ pip install nso-mn            # core, no dependencies
 pip install "nso-mn[pandas]"  # with DataFrame support
 ```
 
+[![Open the inflation example in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Lhamsuren/nso-mn/blob/main/examples/inflation.ipynb)
+
 ## Quickstart
 
 Download the most recent 12 months of the national consumer price index.
@@ -100,6 +102,8 @@ The code uses the MIT licence. Data is licensed under CC BY 4.0. Credit NSO / 12
 > Source: National Statistics Office of Mongolia (1212.mn), CC BY 4.0
 
 ## Монгол хэлээр
+
+📘 **[Монгол хэлээрх бүрэн заавар](docs/zaavar.md)** · 📓 **[Инфляцын жишээ (Colab)](https://colab.research.google.com/github/Lhamsuren/nso-mn/blob/main/examples/inflation.ipynb)**
 
 `nso-mn` сангаар Үндэсний статистикийн хорооны 1212.mn сайтаас хүснэгт хайж, өгөгдлийг CSV файлаар татаж болно. Монгол хэл анхдагч тохиргоо тул `nso-mn search индекс` гэж бүтэн үгээр хайна. Дээрх жишээ нь хэрэглээний үнийн ерөнхий индексийн сүүлийн 12 сарын мэдээллийг татна. Өгөгдлийг ашиглахдаа CC BY 4.0 лицензийн дагуу эх сурвалжийг ҮСХ, 1212.mn гэж дурдана.
 
