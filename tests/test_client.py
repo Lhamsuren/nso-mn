@@ -73,6 +73,9 @@ def test_metadata() -> None:
     assert table.variable("Сар").code_for("2026-10") == "1"
     with pytest.raises(SelectionError, match="Бүлэг.*Ерөнхий индекс"):
         table.variable("Бүлэг").code_for("Ерөнхий индек")
+    # A word stem, as an AI client would type it, suggests the full label and its code.
+    with pytest.raises(SelectionError, match=r"Хүнсний бараа, ундаа, ус' \(code 1\)"):
+        table.variable("Бүлэг").code_for("хүнс")
 
 
 def test_cpi(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -85,14 +88,14 @@ def test_cpi(monkeypatch: pytest.MonkeyPatch) -> None:
         ["0"], ["0", "1"], ["0", "1", "2"]]
     assert len(ds) == 6 and ds.updated == "2026-12-08T00:00:00Z"
     assert ds.rows[4] == {"Суурь он": "2015=100", "Бүлэг": "Хүнсний бараа, ундаа, ус",
-                          "Сар": "2026-10", "value": None}
+                          "Сар": "2026-10", "value": None, "status": ".."}
     assert all(row["value"] is None for row in ds)
     assert ds.to_records() == ds.rows
     raw = io.BytesIO()
     output = io.TextIOWrapper(raw, encoding="utf-8", newline="")
     ds.to_csv(output)
     output.flush()
-    assert raw.getvalue().startswith("\ufeffСуурь он,Бүлэг,Сар,value\n".encode())
+    assert raw.getvalue().startswith("\ufeffСуурь он,Бүлэг,Сар,value,status\n".encode())
     monkeypatch.setitem(sys.modules, "pandas", None)
     with pytest.raises(ImportError, match="nso-mn"):
         ds.to_pandas()
@@ -131,7 +134,7 @@ def test_no_time() -> None:
 
 
 def test_spacing_and_retry() -> None:
-    fake = Fake((429, {"Retry-After": "5"}, b""), [], [], min_interval=0)
+    fake = Fake((429, {"Retry-After": "5"}, b""), [], [], min_interval=0, cache=False)
     fake.client.list()
     fake.client.list()
     assert [call[0] for call in fake.calls] == [0, 5, 6]
@@ -157,3 +160,96 @@ def test_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     assert "2015=100,Ерөнхий индекс,2026-11," in out
     assert cli.main(["meta", "missing"]) == 1
     assert "HTTP 400" in capsys.readouterr().err
+
+
+def test_ambiguity_and_time() -> None:
+    from nso_mn import Table, Variable
+    from nso_mn.client import _period, _time_axis
+
+    var = Variable("g", "Group", ["a", "b", "c"], ["x", "x", "a"])
+    assert var.codes_for("x") == ["a", "b"]
+    with pytest.raises(SelectionError, match="a.*b"):
+        var.code_for("x")
+    assert var.code_for("a") == "a"
+    for label in ["2024M01", "2024Q1", "2024-Q1", "2024 Q 1", "2024-01", "2024"]:
+        assert _period(label).isoformat() == "2024-01-01"
+    assert _period("2024Q4").month == 10
+    group = Variable("g", "Group", ["2024"], ["2024"])
+    base = Variable("b", "Суурь он", ["2015"], ["2015=100"])
+    assert _time_axis(Table("", "", [group, base])) == (None, [])
+    month = Variable("m", "Сар", ["a", "b"], ["2024M01", "2024M02"])
+    assert _time_axis(Table("", "", [group, month])) == ("m", ["b", "a"])
+    opaque = Variable("t", "T", ["2020", "2021"], ["A", "B"], time=True)
+    assert _time_axis(Table("", "", [month, opaque])) == ("t", opaque.values)
+
+
+def test_validation_and_http() -> None:
+    from nso_mn import QueryError
+
+    with pytest.raises(NSOError, match="categories"):
+        Fake("meta_cpi", "data_cpi_jsonstat2").client.get(CPI, SELECT, last=2)
+    with pytest.raises(QueryError):
+        Fake("meta_cpi", (400, {}, b"")).client.get(CPI)
+    fake = Fake((429, {"Retry-After": "999"}, b""), [])
+    fake.client.list()
+    assert fake.now == 60
+
+
+def test_budget() -> None:
+    from nso_mn import QueryTooLargeError
+
+    fake = Fake("meta_cpi")
+    plan = fake.client.estimate(CPI, SELECT, last=3, max_cells=2)
+    assert (plan.cells, plan.requests) == (6, 4)
+    assert plan.selection["Сар"] == ["2026-11", "2026-10", "2026-09"]
+    with pytest.raises(QueryTooLargeError, match="6 cells"):
+        fake.client.get(CPI, SELECT, last=3, max_cells=2, max_requests=3)
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("method,argument,response,ttl", [
+    ("list", "", "nav_root", 86400), ("search", "индекс", "search_index", 86400),
+    ("table", CPI, "meta_cpi", 3600)])
+def test_cache(method: str, argument: str, response: str, ttl: int) -> None:
+    fake = Fake(response, response, response)
+    fetch = getattr(fake.client, method)
+    fetch(argument)
+    fake.now = ttl - 1
+    fetch(argument)
+    assert len(fake.calls) == 1
+    fake.now = ttl
+    fetch(argument)
+    assert len(fake.calls) == 2
+    fake.client.clear_cache()
+    fetch(argument)
+    assert len(fake.calls) == 3
+
+
+def test_rich_results() -> None:
+    fake = Fake("meta_cpi", "data_cpi_jsonstat2", "data_cpi_jsonstat2")
+    ds = fake.client.get(CPI, SELECT, last=3, codes=True)
+    raw = fixture("data_cpi_jsonstat2")
+    assert ds.notes == raw["note"] + [c["raw"] for c in raw["extension"]["contact"]]
+    assert ds.decimals == 1 and ds.source_url == fake.calls[1][2]
+    assert ds.rows[4]["Бүлэг code"] == "1" and ds.rows[4]["status"] == ".."
+    wide = ds.pivot("Бүлэг")
+    assert len(wide) == 3 and wide[0]["Ерөнхий индекс"] is None
+    fake.client.get(CPI, SELECT, last=3)
+    assert len(fake.calls) == 2
+    fake.now += 900
+    fake.client.get(CPI, SELECT, last=3)
+    assert len(fake.calls) == 3
+    data, _ = jsonstat.parse(dict(cube(["a"], [1, 2]), status=[None, "p"]), "")
+    assert data.rows[1]["status"] == "p"
+    pd = pytest.importorskip("pandas")
+    assert ds.to_pandas(dates=True).period.iloc[4] == pd.Timestamp("2026-10-01")
+
+
+def test_cli_selection(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    fake = Fake("meta_cpi", "data_cpi_jsonstat2")
+    monkeypatch.setattr(cli, "Client", lambda lang: fake.client)
+    for flags in [["-s", "Бүлэг=0", "-s", "Бүлэг=1"],
+                  ["--select-json", json.dumps({"Бүлэг": SELECT["Бүлэг"]})]]:
+        assert cli.main(["get", CPI, "-s", "Суурь он=0", "--last", "3",
+                         "--wide", "Бүлэг", *flags]) == 0
+        assert "Хүнсний бараа, ундаа, ус" in capsys.readouterr().out

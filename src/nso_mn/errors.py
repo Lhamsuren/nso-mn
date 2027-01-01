@@ -12,8 +12,16 @@ class NSOError(Exception):
 
 
 class NotFoundError(NSOError):
-    """PxWeb returned 400 or 404."""
+    """Table or folder not found."""
 
 
 class SelectionError(NSOError):
     """Invalid dimension, category or period selection."""
+
+
+class QueryError(NSOError):
+    """PxWeb rejected a POST selection."""
+
+
+class QueryTooLargeError(NSOError):
+    """The planned download exceeds a request budget."""

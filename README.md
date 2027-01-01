@@ -21,6 +21,19 @@ data.to_csv("cpi.csv")
 
 Each row contains one label per dimension and a numeric `value`. Missing cells are `None`. Pass `decimal=True` to `get` for Decimal values. Iterate over `data`, call `data.to_records()`, or use `data.to_pandas()` with the extra installed.
 
+## Estimate before downloading
+
+```python
+plan = client.estimate(path, {"Бүлэг": "0"}, last=12)
+print(plan.cells, plan.requests, plan.selection)
+```
+
+Estimates use metadata only. A download needing more than `max_requests=50` planned POSTs raises `QueryTooLargeError` before sending any. Retries are counted separately. Narrow the selection or use `last` to reduce the estimate.
+
+## Notes, status and codes
+
+Use `data.notes`, `data.decimals` and `data.source_url` for context. When supplied, `status` appears alongside `value`. For example, discontinued CPI series can have `..` and a missing value. Pass `codes=True` to keep category codes in separate columns. Use `data.pivot("Бүлэг")` for wide values or `data.to_pandas(dates=True)` for period starts (unparsed labels become `NaT`).
+
 ## Discover tables
 
 ```python
@@ -35,7 +48,7 @@ for variable in table.variables:
 
 Search matches whole words. Use `Client("en")` for English. Paths use raw IDs, with no URL escaping. `client.walk(folder)` lazily visits all tables below a folder, one folder request at a time.
 
-Select variables by code or display text and categories by code, label or a list of either. Exact codes take precedence. Omitted variables and `"*"` select all categories. `last=N` keeps the newest N selected periods in server order. The client checks the time flag, then looks for years, ISO months, quarters like 2025-Q1 or ISO dates. For a flagged axis with unrecognised periods it assumes newest first.
+Select variables by code or display text and categories by code, label or a list of either. Exact codes take precedence. Ambiguous labels raise `SelectionError`. Use `variable.codes_for(label)` to see matching codes. Omitted variables and `"*"` select all categories. `last=N` keeps the newest N selected periods in server order. The client checks the time flag, then checks temporal variable names with parseable labels such as `2024`, `2024M01`, `2024-01`, `2024Q1`, `2024-Q1`, `2024 Q 1` or ISO dates. For a flagged axis with unrecognised periods it keeps metadata order and assumes newest first.
 
 ## Command line
 
@@ -47,11 +60,36 @@ nso-mn meta "Economy, environment/Consumer Price Index/DT_NSO_0600_001V3.px"
 nso-mn get "Economy, environment/Consumer Price Index/DT_NSO_0600_001V3.px" -s "Суурь он=2023=100" -s "Бүлэг=Ерөнхий индекс" --last 12 -o cpi.csv
 ```
 
-Omit `-o` to write CSV to stdout. CSV includes a UTF-8 BOM for Excel. Commas separate categories in the CLI, so use codes for labels containing commas.
+Omit `-o` to write CSV to stdout. CSV includes a UTF-8 BOM for Excel. Repeat `-s` to append categories. For embedded commas use `--select-json '{"Бүлэг":["Хүнсний бараа, ундаа, ус"]}'`. Add `--wide Бүлэг` to pivot values.
+
+## Use with Claude / MCP
+
+Install uv and use Python 3.11+ for the MCP SDK. Add this to Claude Desktop's configuration and restart Claude.
+
+```json
+{
+  "mcpServers": {
+    "nso-mn": {
+      "command": "uvx",
+      "args": ["--from", "nso-mn[mcp]", "nso-mn-mcp"]
+    }
+  }
+}
+```
+
+For Claude Code, run
+
+```sh
+claude mcp add nso-mn -- uvx --from "nso-mn[mcp]" nso-mn-mcp
+```
+
+Use `search_tables` with whole words in Mongolian or English, then `describe_table` for codes and `get_data` for up to 5,000 cells. Follow `next_offset` until null. Each page contains up to 500 rows and about 32 KiB. Cite `source`. [server.json](server.json) is the MCP Registry manifest.
+
+<!-- mcp-name: io.github.Lhamsuren/nso-mn -->
 
 ## Responsible use
 
-Reuse a client. Requests are spaced at least 1.1 seconds apart by default, with a minimum setting of one second per client. Network failures, HTTP 429 and 5xx responses trigger backoff with up to three attempts. Each response is limited to 50 MiB.
+Reuse a client. In-memory cache lifetimes are 24 hours for listings and searches, one hour for metadata and 15 minutes for data. Use `client.clear_cache()` to refresh or `Client(cache=False)` to disable caching. Requests are spaced at least 1.1 seconds apart by default, with a minimum setting of one second per client. Network failures, HTTP 429 and 5xx responses trigger backoff with up to three attempts. Each response is limited to 50 MiB.
 
 Above `max_cells=100_000`, the client splits POSTs along the largest remaining non-time dimension, then time if necessary. It merges the rows in memory in dimension order. Narrow your selection for large tables and lower the limit if the server rejects a large request.
 
@@ -64,3 +102,5 @@ The code uses the MIT licence. Data is licensed under CC BY 4.0. Credit NSO / 12
 ## Монгол хэлээр
 
 `nso-mn` сангаар Үндэсний статистикийн хорооны 1212.mn сайтаас хүснэгт хайж, өгөгдлийг CSV файлаар татаж болно. Монгол хэл анхдагч тохиргоо тул `nso-mn search индекс` гэж бүтэн үгээр хайна. Дээрх жишээ нь хэрэглээний үнийн ерөнхий индексийн сүүлийн 12 сарын мэдээллийг татна. Өгөгдлийг ашиглахдаа CC BY 4.0 лицензийн дагуу эх сурвалжийг ҮСХ, 1212.mn гэж дурдана.
+
+Claude болон бусад MCP клиентээр 1212.mn-ийн хүснэгтийг монгол, англи хэлээр хайж болно. Дээрх тохиргоог ашиглаад эхлээд хүснэгтийн ангиллын кодыг шалгаж, дараа нь нэг удаад 5,000 хүртэлх нүдний өгөгдөл авна.

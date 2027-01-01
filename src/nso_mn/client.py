@@ -17,8 +17,8 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import __version__, jsonstat
-from .errors import NotFoundError, NSOError, SelectionError
-from .models import Dataset, Node, Row, SearchHit, Table, Variable
+from .errors import NotFoundError, NSOError, QueryError, QueryTooLargeError, SelectionError
+from .models import Dataset, Estimate, Node, Row, SearchHit, Table, Variable
 
 Path = Union[str, Sequence[str]]
 Selection = Mapping[str, Union[str, Sequence[str]]]
@@ -71,34 +71,35 @@ def _delay(headers: Mapping[str, str], fallback: float) -> float:
                 seconds = float(value) if value.isdigit() else (
                     parsedate_to_datetime(value).timestamp() - time.time()
                 )
-                return max(fallback, seconds)
+                return min(60, max(fallback, seconds))
             except (ValueError, TypeError, OverflowError):
                 break
-    return fallback
+    return min(60, fallback)
 
 
 def _period(value: str) -> date:
-    match = re.fullmatch(r"(\d{4})(?:-(?:Q([1-4])|(\d{2})(?:-(\d{2}))?))?", value)
+    match = re.fullmatch(r"(\d{4})(?:[- ]?Q *([1-4])|M(\d{2})|-(\d{2})(?:-(\d{2}))?)?", value)
     if not match:
         raise ValueError(value)
-    year, quarter, month, day = match.groups()
-    return date(int(year), 3 * int(quarter) if quarter else int(month or 1), int(day or 1))
+    year, quarter, m, month, day = match.groups()
+    return date(int(year), 3 * int(quarter) - 2 if quarter else int(m or month or 1), int(day or 1))
 
 
 def _time_axis(table: Table) -> tuple[str | None, list[str]]:
     marked = [v for v in table.variables if v.time]
+    temporal = r"он|сар|улирал|жил|хугацаа|year|month|quarter|period|time"
     for var in marked or table.variables:
-        for values in (var.value_texts, var.values):
-            try:
-                dates = [_period(v) for v in values]
-            except ValueError:
-                continue
-            if dates:
-                periods = dict(zip(var.values, dates))
-                return var.code, sorted(var.values, key=periods.__getitem__, reverse=True)
-    if marked:
-        # PxWeb commonly lists opaque time labels newest first.
-        return marked[0].code, marked[0].values
+        if not var.time and not re.search(temporal, f"{var.code} {var.text}", re.I):
+            continue
+        try:
+            dates = [_period(label) for label in var.value_texts]
+        except ValueError:
+            if var.time:
+                return var.code, var.values
+            continue
+        if dates and len(dates) == len(var.values):
+            periods = dict(zip(var.values, dates))
+            return var.code, sorted(var.values, key=periods.__getitem__, reverse=True)
     return None, []
 
 
@@ -125,15 +126,36 @@ def _select(table: Table, selection: Selection | None, last: int | None) -> tupl
     return query, axis
 
 
-def _chunks(query: Query, axis: str | None, limit: int) -> Iterator[Query]:
+def _split(query: Query, axis: str | None, limit: int) -> tuple[str, int] | None:
     count = prod(map(len, query.values()))
     if count <= limit:
-        yield query
-        return
+        return None
     candidates = [k for k, values in query.items() if k != axis and len(values) > 1]
     key = max(candidates or list(query), key=lambda k: len(query[k]))
     values = query[key]
     width = max(1, limit // (count // len(values)))
+    return key, width
+
+
+def _requests(query: Query, axis: str | None, limit: int) -> int:
+    # Every split with width > 1 fits immediately. Singleton slices share a plan.
+    split = _split(query, axis, limit)
+    if split is None:
+        return 1
+    key, width = split
+    size = len(query[key])
+    if width > 1:
+        return (size + width - 1) // width
+    return size * _requests({**query, key: query[key][:1]}, axis, limit)
+
+
+def _chunks(query: Query, axis: str | None, limit: int) -> Iterator[Query]:
+    split = _split(query, axis, limit)
+    if split is None:
+        yield query
+        return
+    key, width = split
+    values = query[key]
     for start in range(0, len(values), width):
         yield from _chunks({**query, key: values[start:start + width]}, axis, limit)
 
@@ -146,7 +168,7 @@ class Client:
         database: str = "NSO", min_interval: float = 1.1, timeout: float = 30.0,
         max_attempts: int = 3, user_agent: str = _AGENT, transport: Transport | None = None,
         sleep: Callable[[float], None] = time.sleep,
-        monotonic: Callable[[], float] = time.monotonic,
+        monotonic: Callable[[], float] = time.monotonic, cache: bool = True,
     ) -> None:
         if lang not in ("mn", "en"):
             raise ValueError("lang must be mn or en")
@@ -163,9 +185,20 @@ class Client:
         self._lock = threading.Lock()
         self._next = float("-inf")
 
+        self._cache: dict[tuple[str, bytes | None], tuple[float, bytes]] = {}
+        self._enabled = cache
+
+    def clear_cache(self) -> None:
+        """Discard cached responses without resetting the throttle."""
+        with self._lock:
+            self._cache.clear()
+
+    def _url(self, path: str) -> str:
+        return self._base + "".join("/" + quote(p, safe="") for p in path.split("/") if p)
+
     def _request(self, path: str = "", *, search: str | None = None,
                  query: Query | None = None, decimal: bool = False) -> Any:
-        url = self._base + "".join("/" + quote(p, safe="") for p in path.split("/") if p)
+        url = self._url(path)
         if search is not None:
             url += "?" + urlencode({"query": search})
         headers = {"User-Agent": self._agent, "Accept": "application/json"}
@@ -178,6 +211,13 @@ class Client:
                 "response": {"format": "json-stat2"},
             }).encode()
         method = "POST" if body else "GET"
+        key = (url, body)
+        parser = Decimal if decimal else float
+        if self._enabled:
+            with self._lock:
+                cached = self._cache.get(key)
+            if cached and self._clock() < cached[0]:
+                return json.loads(cached[1].decode("utf-8-sig"), parse_float=parser)
         for attempt in range(self._attempts):
             with self._lock:
                 wait = self._next - self._clock()
@@ -191,7 +231,7 @@ class Client:
                 except (OSError, HTTPException) as exc:
                     if attempt + 1 == self._attempts:
                         raise NSOError(f"Network error: {exc}") from exc
-                    self._next = max(self._next, self._clock() + 2 ** attempt)
+                    self._next = max(self._next, self._clock() + min(60, 2 ** attempt))
                     continue
                 if status == 429 or 500 <= status < 600:
                     delay = _delay(response_headers, 2 ** attempt)
@@ -199,14 +239,25 @@ class Client:
                     if attempt + 1 < self._attempts:
                         continue
             if not 200 <= status < 300:
+                if status == 400 and body:
+                    raise QueryError("HTTP 400: selection rejected. Check category codes.", status)
                 error = NotFoundError if status in (400, 404) else NSOError
                 raise error(f"HTTP {status} for {url}", status)
             if len(raw) > _MAX_BYTES:
                 raise NSOError("Response exceeds 50 MiB")
             try:
-                return json.loads(raw.decode("utf-8-sig"), parse_float=Decimal if decimal else float)
+                data = json.loads(raw.decode("utf-8-sig"), parse_float=parser)
             except ValueError as exc:
                 raise NSOError(f"Invalid JSON from {url}") from exc
+
+            if self._enabled:
+                ttl = 900 if body else 3600 if isinstance(data, dict) else 86400
+                with self._lock:
+                    now = self._clock()
+                    for old in [k for k, (expiry, _) in self._cache.items() if expiry <= now]:
+                        del self._cache[old]
+                    self._cache[key] = now + ttl, raw
+            return data
 
     def list(self, path: Path = "") -> list[Node]:
         """List immediate children of a folder."""
@@ -235,39 +286,63 @@ class Client:
         """Fetch a table's title and available categories."""
         name = _path(path)
         data = self._request(name)
+        if not isinstance(data, dict) or "variables" not in data:
+            raise NotFoundError("Expected a table path. Check the catalogue for the table ID.")
         variables = [
             Variable(v["code"], v["text"], v["values"], v.get("valueTexts", v["values"]),
                      v.get("elimination", False), v.get("time", False))
             for v in data["variables"]
         ]
-        return Table(name, data["title"], variables)
+        return Table(name, data["title"], variables, jsonstat.notes(data))
 
-    def get(self, path: Path, selection: Selection | None = None, *,
-            last: int | None = None, max_cells: int = 100_000,
-            decimal: bool = False) -> Dataset:
-        """Download labelled rows, optionally limiting periods and POST size."""
+    def _plan(self, path: Path, selection: Selection | None, last: int | None,
+              max_cells: int) -> tuple[Table, Query, str | None, int, int]:
         if type(max_cells) is not int or max_cells < 1:
             raise SelectionError("max_cells must be a positive integer")
         table = self.table(path)
         query, axis = _select(table, selection, last)
-        single = prod(map(len, query.values())) <= max_cells
+        return table, query, axis, prod(map(len, query.values())), _requests(query, axis, max_cells)
+
+    def estimate(self, path: Path, selection: Selection | None = None, *,
+                 last: int | None = None, max_cells: int = 100_000) -> Estimate:
+        """Preview the labelled selection and POST budget using metadata only."""
+        table, query, _, cells, requests = self._plan(path, selection, last, max_cells)
+        labels = {}
+        for var in table.variables:
+            lookup = dict(zip(var.values, var.value_texts))
+            labels[var.text] = [lookup[c] for c in query[var.code]]
+        return Estimate(cells, requests, labels)
+
+    def get(self, path: Path, selection: Selection | None = None, *,
+            last: int | None = None, max_cells: int = 100_000,
+            decimal: bool = False, codes: bool = False, max_requests: int = 50) -> Dataset:
+        """Download labelled rows after checking the planned POST budget."""
+        if type(max_requests) is not int or max_requests < 1:
+            raise SelectionError("max_requests must be a positive integer")
+        table, query, axis, cells, requests = self._plan(path, selection, last, max_cells)
+        if requests > max_requests:
+            raise QueryTooLargeError(
+                f"{cells} cells require {requests} POSTs (max_requests={max_requests}). "
+                "Narrow the selection or use last.")
         result: Dataset | None = None
         indexed: list[tuple[tuple[str, ...], Row]] = []
         for part in _chunks(query, axis, max_cells):
             data = self._request(table.path, query=part, decimal=decimal)
-            chunk, keys = jsonstat.parse(data, table.path, decimal, limit=max_cells)
+            chunk, keys = jsonstat.parse(data, table.path, decimal, codes=codes, limit=max_cells)
             if result is None:
                 result = chunk
+                result.source_url = self._url(table.path)
+                result._time_column = next((d.text for d in result.dimensions if d.code == axis), None)
                 result.title = result.title or table.title
             elif chunk.dimensions != result.dimensions:
                 raise NSOError("Dimensions changed between chunks")
-            if single:
-                return chunk
             if {d.code for d in chunk.dimensions} != set(part):
                 raise NSOError("Unexpected dimensions in chunk")
             for i, dim in enumerate(chunk.dimensions):
                 if {key[i] for key in keys} != set(part[dim.code]):
                     raise NSOError(f"Unexpected categories in chunk for {dim.text}")
+            if requests == 1:
+                return chunk
             indexed.extend(zip(keys, chunk.rows))
 
         assert result is not None
@@ -275,4 +350,7 @@ class Client:
         ranks = [{c: i for i, c in enumerate(query[d.code])} for d in result.dimensions]
         indexed.sort(key=lambda pair: tuple(r[c] for r, c in zip(ranks, pair[0])))
         result.rows = [row for _, row in indexed]
+        if any("status" in row for row in result):
+            for row in result:
+                row.setdefault("status", None)
         return result

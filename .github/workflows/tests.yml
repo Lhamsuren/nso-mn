@@ -10,8 +10,18 @@ jobs:
         python: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
+      # MCP 2.4.1 requires Python >=3.11. Exercise its stdio protocol
+      # from both client interpreters, including the Python 3.10 core job.
+      - uses: actions/setup-python@v5
+        id: sdk
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e ".[mcp,pandas]" pytest
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e . pytest
+      - if: matrix.python == '3.10'
+        run: python -m pip install -e ".[pandas]" pytest
       - run: python -m pytest -q
+        env:
+          MCP_PYTHON: ${{ steps.sdk.outputs.python-path }}

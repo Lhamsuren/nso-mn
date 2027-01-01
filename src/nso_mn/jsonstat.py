@@ -22,8 +22,16 @@ def _codes(index: Any, size: int) -> list[str]:
     return index
 
 
+def notes(data: dict[str, Any]) -> list[str]:
+    """Collect table notes and contact text in source order."""
+    raw = data.get("note") or []
+    result = [raw] if isinstance(raw, str) else list(raw)
+    contacts = data.get("extension", {}).get("contact", [])
+    return result + [c["raw"] for c in contacts if c.get("raw")]
+
+
 def parse(data: dict[str, Any], path: str, decimal: bool = False,
-          *, limit: int = 100_000) -> tuple[Dataset, list[tuple[str, ...]]]:
+          *, codes: bool = False, limit: int = 100_000) -> tuple[Dataset, list[tuple[str, ...]]]:
     """Return observations and their category coordinates for merging chunks."""
     try:
         ids, sizes = data["id"], data["size"]
@@ -57,7 +65,14 @@ def parse(data: dict[str, Any], path: str, decimal: bool = False,
             labels.append(lookup)
             dimensions.append(Dimension(code, dim.get("label") or code))
         names = [d.text for d in dimensions]
-        if len(set(names + ["value"])) != len(names) + 1:
+        status = data.get("status")
+        if status and (not isinstance(status, (dict, list))
+                       or isinstance(status, list) and len(status) not in (1, count)):
+            raise ValueError("invalid status")
+        columns = names + ["value"] + (["status"] if status else [])
+        if codes:
+            columns.extend(name + " code" for name in names)
+        if len(set(columns)) != len(columns):
             raise ValueError("duplicate column name")
 
         rows: list[Row] = []
@@ -69,8 +84,15 @@ def parse(data: dict[str, Any], path: str, decimal: bool = False,
                 row["value"] = None
             else:
                 row["value"] = Decimal(str(value)) if decimal else float(value)
+            if codes:
+                row.update({name + " code": key for name, key in zip(names, keys)})
+            if status:
+                i = len(rows)
+                row["status"] = (status.get(str(i)) if isinstance(status, dict)
+                                 else status[0 if len(status) == 1 else i])
             rows.append(row)
         return Dataset(path, data.get("label", ""), data.get("updated"),
-                       dimensions, rows), coordinates
+                       dimensions, rows, notes(data),
+                       data.get("extension", {}).get("px", {}).get("decimals")), coordinates
     except (KeyError, TypeError, AttributeError, ValueError, InvalidOperation, OverflowError) as exc:
         raise NSOError(f"Invalid JSON-stat response: {exc}") from exc

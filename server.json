@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Lhamsuren/nso-mn",
+  "description": "Search and read Mongolian National Statistics Office tables in Mongolian or English.",
+  "repository": {
+    "url": "https://github.com/Lhamsuren/nso-mn",
+    "source": "github"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "nso-mn",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {"type": "named", "name": "--from", "value": "nso-mn[mcp]==0.2.0"},
+        {"type": "positional", "value": "nso-mn-mcp"}
+      ],
+      "transport": {"type": "stdio"}
+    }
+  ]
+}
