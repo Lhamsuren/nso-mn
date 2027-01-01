@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nso-mn"
+version = "0.1.0"
+description = "Browse and download Mongolian NSO PxWeb statistics"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = []
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: Scientific/Engineering :: Information Analysis",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+pandas = ["pandas"]
+
+[project.scripts]
+nso-mn = "nso_mn.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Lhamsuren/nso-mn"
+Issues = "https://github.com/Lhamsuren/nso-mn/issues"
+
+[tool.setuptools.package-data]
+nso_mn = ["py.typed"]
