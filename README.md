@@ -2,7 +2,10 @@
 
 A Python 3.10+ client for the Mongolian National Statistics Office's [PxWeb catalogue](https://data.1212.mn/). The core client uses only the standard library.
 
-Install with `python -m pip install -e .` from this checkout. Use `python -m pip install -e ".[pandas]"` for DataFrame support.
+```sh
+pip install nso-mn            # core, no dependencies
+pip install "nso-mn[pandas]"  # with DataFrame support
+```
 
 ## Quickstart
 
