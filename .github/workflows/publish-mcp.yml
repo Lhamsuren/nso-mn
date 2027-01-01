@@ -5,6 +5,9 @@ name: Publish to MCP Registry
 # either by hand (Actions -> Run workflow) or automatically after "Publish to PyPI".
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [server.json]
   workflow_run:
     workflows: ["Publish to PyPI"]
     types: [completed]
@@ -18,7 +21,7 @@ env:
 
 jobs:
   registry:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
