@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Mark the `mcp` extra as Python 3.11+ so resolvers such as `uv sync` succeed for the 3.10 core.
+
 ## 0.3.1 (2027-01-02)
 
 - Reject unknown tool arguments (for example a misspelled `selections`) with an error instead of silently ignoring them; tool schemas set `additionalProperties: false`.
