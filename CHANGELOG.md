@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2027-01-02)
 
+- A shared `Client` now lets requests overlap in flight while keeping their start times spaced; a 429/5xx backoff also delays requests that already reserved a slot. A custom `Transport` used from several threads must be thread-safe.
+- The hosted server runs different queries concurrently (identical ones are merged), spaces requests 0.4 s apart per language (at most half of 1212.mn's published 10 requests/s) and fails fast instead of queuing behind a long Retry-After.
 - Mark the `mcp` extra as Python 3.11+ so resolvers such as `uv sync` succeed for the 3.10 core.
 
 ## 0.3.1 (2027-01-02)

@@ -185,6 +185,8 @@ class Client:
         self._clock = monotonic
         self._lock = threading.Lock()
         self._next = float("-inf")
+        self._hold = float("-inf")  # no request may start before this (backoff)
+        self._max_wait: float | None = None  # hosted servers fail fast instead of queuing
 
         self._cache: dict[tuple[str, bytes | None], tuple[float, bytes]] = {}
         self._enabled = cache
@@ -212,6 +214,11 @@ class Client:
             self._cache[key] = now + ttl, raw
             self._cache_bytes += len(raw)
 
+    def _back_off(self, delay: float) -> None:
+        with self._lock:
+            self._hold = max(self._hold, self._clock() + delay)
+            self._next = max(self._next, self._hold)
+
     def _url(self, path: str) -> str:
         return self._base + "".join("/" + quote(p, safe="") for p in path.split("/") if p)
 
@@ -238,25 +245,34 @@ class Client:
             if cached and self._clock() < cached[0]:
                 return json.loads(cached[1].decode("utf-8-sig"), parse_float=parser)
         for attempt in range(self._attempts):
-            with self._lock:
-                wait = self._next - self._clock()
+            # Reserve a start slot under the lock, then wait and send outside it,
+            # so concurrent callers stay spaced by the interval but overlap in flight.
+            # A backoff that arrives while waiting moves _hold past the slot: re-reserve.
+            while True:
+                with self._lock:
+                    start = max(self._clock(), self._next, self._hold)
+                    if self._max_wait is not None and start - self._clock() > self._max_wait:
+                        raise NSOError("1212.mn is rate limiting requests. Retry later.")
+                    self._next = start + self._interval
+                wait = start - self._clock()
                 if wait > 0:
                     self._sleep(wait)
-                self._next = self._clock() + self._interval
-                try:
-                    status, response_headers, raw = self._transport.request(
-                        method, url, body, headers, self._timeout
-                    )
-                except (OSError, HTTPException) as exc:
-                    if attempt + 1 == self._attempts:
-                        raise NSOError(f"Network error: {exc}") from exc
-                    self._next = max(self._next, self._clock() + min(60, 2 ** attempt))
+                with self._lock:
+                    if start >= self._hold:
+                        break
+            try:
+                status, response_headers, raw = self._transport.request(
+                    method, url, body, headers, self._timeout
+                )
+            except (OSError, HTTPException) as exc:
+                if attempt + 1 == self._attempts:
+                    raise NSOError(f"Network error: {exc}") from exc
+                self._back_off(min(60, 2 ** attempt))
+                continue
+            if status == 429 or 500 <= status < 600:
+                self._back_off(_delay(response_headers, 2 ** attempt))
+                if attempt + 1 < self._attempts:
                     continue
-                if status == 429 or 500 <= status < 600:
-                    delay = _delay(response_headers, 2 ** attempt)
-                    self._next = max(self._next, self._clock() + delay)
-                    if attempt + 1 < self._attempts:
-                        continue
             if not 200 <= status < 300:
                 if status == 400 and body:
                     raise QueryError("HTTP 400: selection rejected. Check category codes.", status)

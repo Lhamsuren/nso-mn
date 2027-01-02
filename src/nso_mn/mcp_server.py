@@ -27,6 +27,10 @@ _clients = {"mn": Client(), "en": Client("en")}
 _lock = Lock()
 _GATE_SIZE = 9
 _LOCK_TIMEOUT = 15
+_HOSTED_INTERVAL = 0.4
+_inflight: dict[str, list[Any]] = {}
+_inflight_lock = Lock()
+_miss_lock = Lock()
 _admit = BoundedSemaphore(_GATE_SIZE)
 _BUSY = "Server busy. Retry in a minute."
 _ERROR = "__nso_mn_error__"
@@ -86,18 +90,25 @@ def _enable_hosted() -> None:
         lang: Client(lang, timeout=10, max_attempts=2, cache_max_bytes=32 << 20, user_agent=agent)
         for lang in ("mn", "en")
     }
+    # 1212.mn publishes maxCalls 1000 per 100 s (10/s per IP). Two clients at
+    # 0.4 s stay at or under 5/s, half of that, while calls overlap in flight.
+    # A long Retry-After fails fast (not cached) instead of filling the gate.
+    for client in _clients.values():
+        client._interval = _HOSTED_INTERVAL
+        client._max_wait = _LOCK_TIMEOUT
 
 
 def _charge_miss() -> None:
-    # Called under the client lock. Unix days roll over at midnight UTC.
+    # Unix days roll over at midnight UTC.
     global _day, _misses
-    today = int(time.time()) // 86400
-    if today != _day:
-        _day, _misses = today, 0
-    if _misses >= _daily_limit:
-        raise ToolError("Daily limit reached for the hosted server. "
-                        "Install nso-mn locally (pip install 'nso-mn[mcp]') or retry tomorrow.")
-    _misses += 1
+    with _miss_lock:
+        today = int(time.time()) // 86400
+        if today != _day:
+            _day, _misses = today, 0
+        if _misses >= _daily_limit:
+            raise ToolError("Daily limit reached for the hosted server. "
+                            "Install nso-mn locally (pip install 'nso-mn[mcp]') or retry tomorrow.")
+        _misses += 1
 
 
 def _message(exc: NSOError) -> str:
@@ -113,10 +124,11 @@ def _message(exc: NSOError) -> str:
 
 @contextmanager
 def _client(lang: Lang) -> Iterator[Client]:
-    """Serialize access across both languages and expose actionable SDK errors.
+    """Admit a call and expose actionable SDK errors.
 
-    Over stdio callers wait for the lock as before. The hosted server bounds the
-    queue and the wait so a slow upstream call cannot pile up worker threads.
+    Over stdio calls are serialized and wait for the lock as before. The hosted
+    server bounds concurrent calls with the gate instead; each client still spaces
+    its upstream requests, and _single_flight merges identical concurrent queries.
     """
     hosted = _results is not None
     if hosted and not _admit.acquire(blocking=False):
@@ -124,17 +136,36 @@ def _client(lang: Lang) -> Iterator[Client]:
     try:
         if not hosted:
             _lock.acquire()
-        elif not _lock.acquire(timeout=_LOCK_TIMEOUT):
-            raise ToolError(_BUSY)
         try:
             yield _clients[lang]
         except NSOError as exc:
             raise ToolError(_message(exc)) from exc
         finally:
-            _lock.release()
+            if not hosted:
+                _lock.release()
     finally:
         if hosted:
             _admit.release()
+
+
+@contextmanager
+def _single_flight(key: str) -> Iterator[None]:
+    """Let one hosted call per cache key reach upstream; duplicates wait, then hit the cache."""
+    with _inflight_lock:
+        entry = _inflight.setdefault(key, [Lock(), 0])
+        entry[1] += 1
+    try:
+        if not entry[0].acquire(timeout=_LOCK_TIMEOUT):
+            raise ToolError(_BUSY)
+        try:
+            yield
+        finally:
+            entry[0].release()
+    finally:
+        with _inflight_lock:
+            entry[1] -= 1
+            if not entry[1]:
+                del _inflight[key]
 
 
 def _call(tool: str, lang: Lang, key_args: dict[str, Any], fn: Callable[[Client], _T]) -> _T:
@@ -156,7 +187,7 @@ def _call(tool: str, lang: Lang, key_args: dict[str, Any], fn: Callable[[Client]
         key = json.dumps([tool, lang, *key_args.values()], ensure_ascii=False)
         result = cache.get(key)
         if result is None:
-            with _client(lang) as client:
+            with _client(lang) as client, _single_flight(key):
                 result = cache.get(key)
                 if result is None:
                     _charge_miss()

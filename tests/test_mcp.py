@@ -81,9 +81,11 @@ def test_busy(monkeypatch):
     monkeypatch.setattr(api, "_results", api._ResultCache())
     monkeypatch.setattr(api, "_admit", api.BoundedSemaphore(1))
     monkeypatch.setattr(api, "_LOCK_TIMEOUT", 0)
-    for resource in (api._admit, api._lock):
+    same_query = json.dumps(["search_tables", "mn", "q", 10])
+    for resource in (api._admit, api._single_flight(same_query)):
         with resource, pytest.raises(ToolError, match="Server busy"):
             api.search_tables("q")
+    assert not api._inflight
     with api._client("mn"):
         pass
 
@@ -132,14 +134,15 @@ def test_hosted_cache_and_budget(monkeypatch):
         monkeypatch.setattr(api, name, getattr(api, name))
     monkeypatch.setenv("NSO_MN_DAILY_MISSES", "2")
     api._enable_hosted()
+    assert all(c._interval == 0.4 and c._max_wait == 15 for c in api._clients.values())
     now = 0
     monkeypatch.setattr(api, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
     fake = Fake("search_index", "search_index", "search_index", cache=False)
     api._clients["mn"] = fake.client
     original = api.search_tables("q", limit=99)
     original.clear()
-    with api._lock:
-        assert api.search_tables("q", limit=20)
+    with api._single_flight(json.dumps(["search_tables", "mn", "q", 20])):
+        assert api.search_tables("q", limit=20)  # a cache hit skips the in-flight wait
     assert len(fake.calls) == 1
     now = 900
     assert api.search_tables("q", limit=20)
@@ -150,6 +153,34 @@ def test_hosted_cache_and_budget(monkeypatch):
     now = 86400
     assert api.search_tables("another")
     assert len(fake.calls) == 3
+
+
+def test_hosted_calls_overlap_and_merge(monkeypatch):
+    import threading
+    import time
+
+    _hosted(monkeypatch)
+    monkeypatch.setattr(api, "_admit", api.BoundedSemaphore(9))
+    started = []
+
+    class Slow(_Stub):
+        def search(self, query):
+            started.append(query)
+            time.sleep(0.3)
+            return super().search(query)
+
+    stub = Slow([[_hit()] for _ in range(4)])
+    monkeypatch.setitem(api._clients, "mn", stub)
+    queries = ["a", "b", "c", "a"]  # the duplicate waits for the first "a"
+    threads = [threading.Thread(target=api.search_tables, args=(q,)) for q in queries]
+    begin = time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert time.monotonic() - begin < 0.9  # serialized would take 1.2 s
+    assert sorted(started) == ["a", "b", "c"] and stub.calls == 3
+    assert not api._inflight
 
 
 class _Stub:

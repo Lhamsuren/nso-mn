@@ -1,6 +1,6 @@
 """Client for the National Statistics Office of Mongolia."""
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 from .client import Client, Transport
 from .errors import NSOError, NotFoundError, QueryError, QueryTooLargeError, SelectionError

@@ -277,3 +277,66 @@ def test_cache_unbounded_default():
         for i in range(10):
             fake.client.search(str(i))
     assert len(fake.calls) == 10
+
+
+def test_requests_overlap_but_starts_stay_spaced() -> None:
+    import threading
+    import time
+
+    starts: list[float] = []
+
+    class Slow:
+        def request(self, method: str, url: str, body: bytes | None, headers: Any,
+                    timeout: float) -> tuple[int, dict[str, str], bytes]:
+            starts.append(time.monotonic())
+            time.sleep(0.5)
+            return 200, {}, b"[]"
+
+    client = Client(transport=Slow(), cache=False)
+    client._interval = 0.2  # the hosted MCP server lowers the public 1 s floor
+    threads = [threading.Thread(target=client.list, args=(str(i),)) for i in range(4)]
+    begin = time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert time.monotonic() - begin < 1.7  # serialized would take 2 s
+    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:])]
+    assert len(starts) == 4 and min(gaps) >= 0.15
+
+
+def test_backoff_delays_an_already_reserved_slot() -> None:
+    import threading
+    import time
+
+    starts: list[float] = []
+    first = threading.Event()
+
+    class Limited:
+        def request(self, method: str, url: str, body: bytes | None, headers: Any,
+                    timeout: float) -> tuple[int, dict[str, str], bytes]:
+            starts.append(time.monotonic())
+            if not first.is_set():
+                first.set()
+                return 429, {"Retry-After": "1"}, b""
+            return 200, {}, b"[]"
+
+    client = Client(transport=Limited(), cache=False, max_attempts=2)
+    client._interval = 0.3
+    begin = time.monotonic()
+    a = threading.Thread(target=client.list, args=("a",))
+    a.start()
+    first.wait(2)
+    b = threading.Thread(target=client.list, args=("b",))  # holds a slot near 0.3 s
+    b.start()
+    a.join()
+    b.join()
+    assert len(starts) == 3 and all(s - begin >= 0.95 for s in starts[1:])
+
+
+def test_max_wait_fails_fast() -> None:
+    fake = Fake((429, {"Retry-After": "60"}, b""), "nav_root")
+    fake.client._max_wait = 15
+    with pytest.raises(NSOError, match="rate limiting"):
+        fake.client.list()
+    assert len(fake.calls) == 1
