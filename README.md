@@ -78,7 +78,7 @@ This project is independent and is not affiliated with NSO. Credit NSO / 1212.mn
 
 ### Hosting
 
-Run `nso-mn-mcp --http` for local HTTP on `127.0.0.1:8000`. For deployment, build with `docker build -t nso-mn-mcp:0.3.0 .` and run `TAG=0.3.0 docker compose -f deploy/compose.yml up -d`. Configure host nginx to forward HTTPS requests for `/mcp` to `http://127.0.0.1:8292/mcp`, preserve the original Host and Origin, and disable access logging for this route. Check `/healthz` locally.
+Run `nso-mn-mcp --http` for local HTTP on `127.0.0.1:8000`. For deployment, build with `docker build -t nso-mn-mcp:0.3.1 .` and run `TAG=0.3.1 docker compose -f deploy/compose.yml up -d`. Configure host nginx to forward HTTPS requests for `/mcp` to `http://127.0.0.1:8292/mcp`, preserve the original Host and Origin, and disable access logging for this route. Check `/healthz` locally.
 
 Each process allows 5,000 result cache misses per UTC day by default. Set `NSO_MN_DAILY_MISSES` to adjust this. Restarts clear the counter and caches.
 

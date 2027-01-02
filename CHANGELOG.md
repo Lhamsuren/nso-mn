@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 (2027-01-02)
+
+- Reject unknown tool arguments (for example a misspelled `selections`) with an error instead of silently ignoring them; tool schemas set `additionalProperties: false`.
+
 ## 0.3.0 (2027-01-02)
 
 - Add opt-in stateless Streamable HTTP with a health check, shared result cache and daily miss limit.
