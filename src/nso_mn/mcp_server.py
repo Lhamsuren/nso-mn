@@ -28,6 +28,7 @@ _GATE_SIZE = 9
 _LOCK_TIMEOUT = 15
 _admit = BoundedSemaphore(_GATE_SIZE)
 _BUSY = "Server busy. Retry in a minute."
+_ERROR = "__nso_mn_error__"
 _log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
@@ -53,7 +54,7 @@ class _ResultCache:
             self._items.move_to_end(key)
         return json.loads(text)
 
-    def put(self, key: str, result: Any) -> None:
+    def put(self, key: str, result: Any, ttl: int | None = None) -> None:
         text = json.dumps(result, ensure_ascii=False)
         size = len(key.encode()) + len(text.encode())
         if size > self.max_bytes:
@@ -64,7 +65,7 @@ class _ResultCache:
                 self._bytes -= previous[2]
             while self._bytes + size > self.max_bytes:
                 self._bytes -= self._items.popitem(last=False)[1][2]
-            self._items[key] = time.monotonic() + self.ttl, text, size
+            self._items[key] = time.monotonic() + (self.ttl if ttl is None else ttl), text, size
             self._bytes += size
 
 
@@ -98,28 +99,41 @@ def _charge_miss() -> None:
     _misses += 1
 
 
+def _message(exc: NSOError) -> str:
+    """Actionable tool error text for an SDK error."""
+    if isinstance(exc, SelectionError):
+        return f"{str(exc)[:400]} Check codes with describe_table."
+    if isinstance(exc, QueryTooLargeError):
+        return str(exc)
+    if isinstance(exc, NotFoundError):
+        return "Table not found. Use search_tables in the same language."
+    return f"{str(exc)[:300]} Check the query or retry later."
+
+
 @contextmanager
 def _client(lang: Lang) -> Iterator[Client]:
-    """Serialize access across both languages and expose actionable SDK errors."""
-    if not _admit.acquire(blocking=False):
+    """Serialize access across both languages and expose actionable SDK errors.
+
+    Over stdio callers wait for the lock as before. The hosted server bounds the
+    queue and the wait so a slow upstream call cannot pile up worker threads.
+    """
+    hosted = _results is not None
+    if hosted and not _admit.acquire(blocking=False):
         raise ToolError(_BUSY)
     try:
-        if not _lock.acquire(timeout=_LOCK_TIMEOUT):
+        if not hosted:
+            _lock.acquire()
+        elif not _lock.acquire(timeout=_LOCK_TIMEOUT):
             raise ToolError(_BUSY)
         try:
             yield _clients[lang]
-        except SelectionError as exc:
-            raise ToolError(f"{str(exc)[:400]} Check codes with describe_table.") from exc
-        except QueryTooLargeError as exc:
-            raise ToolError(str(exc)) from exc
-        except NotFoundError as exc:
-            raise ToolError("Table not found. Use search_tables in the same language.") from exc
         except NSOError as exc:
-            raise ToolError(f"{str(exc)[:300]} Check the query or retry later.") from exc
+            raise ToolError(_message(exc)) from exc
         finally:
             _lock.release()
     finally:
-        _admit.release()
+        if hosted:
+            _admit.release()
 
 
 def _call(tool: str, lang: Lang, key_args: dict[str, Any], fn: Callable[[Client], _T]) -> _T:
@@ -136,19 +150,29 @@ def _call(tool: str, lang: Lang, key_args: dict[str, Any], fn: Callable[[Client]
             with _client(lang) as client:
                 return fn(client)
 
-        key = json.dumps([tool, lang, *key_args.values()], sort_keys=True, ensure_ascii=False)
+        # Key order is fixed per tool and selection order can matter (a variable
+        # named by code and by text: the later entry wins), so never sort keys.
+        key = json.dumps([tool, lang, *key_args.values()], ensure_ascii=False)
         result = cache.get(key)
         if result is None:
             with _client(lang) as client:
                 result = cache.get(key)
                 if result is None:
                     _charge_miss()
-                    result = fn(client)
+                    try:
+                        result = fn(client)
+                    except (NotFoundError, SelectionError, QueryTooLargeError) as exc:
+                        # Deterministic caller errors: remember them briefly so a
+                        # repeated bad query cannot drain the shared daily cap.
+                        cache.put(key, {_ERROR: _message(exc)}, ttl=300)
+                        raise
                     cache.put(key, result)
                 else:
                     hit = True
         else:
             hit = True
+        if isinstance(result, dict) and _ERROR in result:
+            raise ToolError(result[_ERROR])
         ok = True
         return result
     finally:

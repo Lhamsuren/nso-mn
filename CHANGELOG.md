@@ -3,7 +3,8 @@
 ## 0.3.0 (2027-01-02)
 
 - Add opt-in stateless Streamable HTTP with a health check, shared result cache and daily miss limit.
-- Bound concurrent tool calls and input lengths for HTTP and stdio.
+- Bound queued tool calls over HTTP (stdio still waits) and input lengths in both modes.
+- Hosted mode briefly caches not-found and invalid-selection errors so repeated bad queries do not drain the daily limit.
 - Add an optional byte limit for client response caching and Docker deployment files.
 
 ## 0.2.0 (2027-01-01)

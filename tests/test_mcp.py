@@ -78,6 +78,7 @@ def test_page_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_busy(monkeypatch):
+    monkeypatch.setattr(api, "_results", api._ResultCache())
     monkeypatch.setattr(api, "_admit", api.BoundedSemaphore(1))
     monkeypatch.setattr(api, "_LOCK_TIMEOUT", 0)
     for resource in (api._admit, api._lock):
@@ -86,6 +87,21 @@ def test_busy(monkeypatch):
     with api._client("mn"):
         pass
 
+
+def test_stdio_waits_instead_of_busy(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(api, "_results", None)
+    monkeypatch.setattr(api, "_admit", api.BoundedSemaphore(1))
+    monkeypatch.setattr(api, "_LOCK_TIMEOUT", 0)
+    monkeypatch.setitem(api._clients, "mn", _Stub([[_hit()]]))
+    api._admit.acquire()  # the hosted gate is ignored over stdio
+    api._lock.acquire()
+    threading.Timer(0.2, api._lock.release).start()
+    try:
+        assert api.search_tables("q")
+    finally:
+        api._admit.release()
 
 @pytest.mark.parametrize("tool,args", [
     (api.search_tables, {"query": "ү" * 201}),
@@ -136,12 +152,70 @@ def test_hosted_cache_and_budget(monkeypatch):
     assert len(fake.calls) == 3
 
 
-def test_failures_are_not_cached(monkeypatch):
+class _Stub:
+    def __init__(self, outcomes):
+        self.outcomes = outcomes
+        self.calls = 0
+
+    def search(self, query):
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def _hit():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(path="a/b.px", title="T", published="2026", score=1.0)
+
+
+def _hosted(monkeypatch):
     monkeypatch.setattr(api, "_results", api._ResultCache())
     monkeypatch.setattr(api, "_day", -1)
     monkeypatch.setattr(api, "_misses", 0)
-    fake = Fake((404, {}, b""), "search_index")
-    monkeypatch.setitem(api._clients, "mn", fake.client)
-    with pytest.raises(ToolError):
+
+
+def test_transient_failures_are_not_cached(monkeypatch):
+    from nso_mn.errors import NSOError
+
+    _hosted(monkeypatch)
+    stub = _Stub([NSOError("HTTP 503", 503), [_hit()]])
+    monkeypatch.setitem(api._clients, "mn", stub)
+    with pytest.raises(ToolError, match="retry later"):
         api.search_tables("retry")
     assert api.search_tables("retry")
+    assert stub.calls == 2
+
+
+def test_caller_errors_are_cached_briefly(monkeypatch):
+    from types import SimpleNamespace
+
+    from nso_mn.errors import NotFoundError
+
+    _hosted(monkeypatch)
+    now = 0
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    stub = _Stub([NotFoundError("missing", 404), [_hit()]])
+    monkeypatch.setitem(api._clients, "mn", stub)
+    for _ in range(3):
+        with pytest.raises(ToolError, match="Table not found"):
+            api.search_tables("bad")
+    assert stub.calls == 1 and api._misses == 1
+    now = 301
+    assert api.search_tables("bad")
+    assert stub.calls == 2
+
+
+def test_cache_key_keeps_selection_order():
+    calls = []
+    cache = api._ResultCache()
+    first = {"Sar": ["202501"], "Сар": ["202502"]}
+    second = {"Сар": ["202502"], "Sar": ["202501"]}
+    for selection in (first, second):
+        key = json.dumps(["get_data", "mn", "p", selection], ensure_ascii=False)
+        if cache.get(key) is None:
+            calls.append(selection)
+            cache.put(key, list(selection))
+    assert calls == [first, second]
