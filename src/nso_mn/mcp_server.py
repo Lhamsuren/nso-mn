@@ -266,6 +266,20 @@ def get_data(path: str, selection: dict[str, list[str] | Literal["*"]] | None = 
     return _call("get_data", lang, args, run)
 
 
+def _forbid_unknown_arguments() -> None:
+    """Reject misspelled arguments (e.g. "selections") instead of silently dropping them."""
+    for tool in server._tool_manager.list_tools():
+        base = tool.fn_metadata.arg_model
+        tool.fn_metadata.arg_model = type(base.__name__, (base,), {
+            "__module__": base.__module__,
+            "model_config": {**base.model_config, "extra": "forbid"},
+        })
+        tool.parameters["additionalProperties"] = False
+
+
+_forbid_unknown_arguments()
+
+
 @server.custom_route("/healthz", methods=["GET"])
 async def health(request: Any) -> Any:
     from starlette.responses import JSONResponse

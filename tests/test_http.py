@@ -69,6 +69,10 @@ api.main()
             assert init["protocolVersion"] == "2025-11-25"
             tools = rpc("tools/list")["tools"]
             assert len(tools) == 3 and all(t["annotations"]["readOnlyHint"] for t in tools)
+            assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
+            typo = rpc("tools/call", name="search_tables",
+                       arguments={"query": "x", "querys": "x"})
+            assert typo["isError"] and "querys" in str(typo)
             for _ in range(2):
                 result = rpc("tools/call", name="search_tables", arguments={"query": "private-term"})
                 assert "DT_NSO_2700_005V1.px" in str(result)
