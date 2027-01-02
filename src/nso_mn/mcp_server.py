@@ -20,7 +20,8 @@ from .client import Client, _time_axis
 from .errors import NotFoundError, NSOError, QueryTooLargeError, SelectionError
 
 Lang = Literal["mn", "en"]
-server = MCPServer("nso-mn")
+server = MCPServer("nso-mn", version=__version__,
+                   website_url="https://github.com/Lhamsuren/nso-mn")
 _hints = ToolAnnotations(readOnlyHint=True, idempotentHint=True)
 _clients = {"mn": Client(), "en": Client("en")}
 _lock = Lock()
