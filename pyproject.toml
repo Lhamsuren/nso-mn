@@ -23,7 +23,7 @@ classifiers = [
 
 [project.optional-dependencies]
 pandas = ["pandas"]
-mcp = ["mcp>=2.4,<3"]
+mcp = ["mcp>=2.4.1,<3"]
 
 [project.scripts]
 nso-mn-mcp = "nso_mn.mcp_server:main"

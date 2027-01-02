@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (2027-01-02)
+
+- Add opt-in stateless Streamable HTTP with a health check, shared result cache and daily miss limit.
+- Bound concurrent tool calls and input lengths for HTTP and stdio.
+- Add an optional byte limit for client response caching and Docker deployment files.
+
 ## 0.2.0 (2027-01-01)
 
 - Add metadata-only estimates, a default 50-POST budget and per-client TTL caching.

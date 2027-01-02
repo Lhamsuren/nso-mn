@@ -1,0 +1,24 @@
+name: nso-mn-mcp
+services:
+  mcp:
+    image: "nso-mn-mcp:${TAG:?}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8292:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+    environment:
+      NSO_MN_DAILY_MISSES: "${NSO_MN_DAILY_MISSES:-5000}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -75,3 +75,73 @@ def test_page_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(page["rows"]) == page["next_offset"] == 500
     assert api.get_data("demo", lang="en", offset=500)["rows"] == [["500", 1.0]]
     assert len(fake.calls) == 2
+
+
+def test_busy(monkeypatch):
+    monkeypatch.setattr(api, "_admit", api.BoundedSemaphore(1))
+    monkeypatch.setattr(api, "_LOCK_TIMEOUT", 0)
+    for resource in (api._admit, api._lock):
+        with resource, pytest.raises(ToolError, match="Server busy"):
+            api.search_tables("q")
+    with api._client("mn"):
+        pass
+
+
+@pytest.mark.parametrize("tool,args", [
+    (api.search_tables, {"query": "ү" * 201}),
+    (api.describe_table, {"path": "x" * 301}),
+    (api.get_data, {"path": "x" * 301}),
+    (api.describe_table, {"path": CPI, "filter": "x" * 101}),
+])
+def test_input_caps(tool, args):
+    with pytest.raises(ToolError, match="characters"):
+        tool(**args)
+
+
+def test_lru_bytes():
+    cache = api._ResultCache(max_bytes=10)
+    for key in "ab":
+        cache.put(key, "Ү")  # one key byte, two quotes and two UTF-8 bytes
+    assert cache.get("a") == "Ү"
+    cache.put("c", "Ү")
+    cache.put("large", "abcdef")
+    assert cache.get("b") is cache.get("large") is None
+    assert cache.get("a") == cache.get("c") == "Ү"
+
+
+def test_hosted_cache_and_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    for name in ("_clients", "_results", "_day", "_misses", "_daily_limit"):
+        monkeypatch.setattr(api, name, getattr(api, name))
+    monkeypatch.setenv("NSO_MN_DAILY_MISSES", "2")
+    api._enable_hosted()
+    now = 0
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    fake = Fake("search_index", "search_index", "search_index", cache=False)
+    api._clients["mn"] = fake.client
+    original = api.search_tables("q", limit=99)
+    original.clear()
+    with api._lock:
+        assert api.search_tables("q", limit=20)
+    assert len(fake.calls) == 1
+    now = 900
+    assert api.search_tables("q", limit=20)
+    assert len(fake.calls) == 2
+    with pytest.raises(ToolError, match="Daily limit reached"):
+        api.search_tables("another")
+    assert api.search_tables("q", limit=20)
+    now = 86400
+    assert api.search_tables("another")
+    assert len(fake.calls) == 3
+
+
+def test_failures_are_not_cached(monkeypatch):
+    monkeypatch.setattr(api, "_results", api._ResultCache())
+    monkeypatch.setattr(api, "_day", -1)
+    monkeypatch.setattr(api, "_misses", 0)
+    fake = Fake((404, {}, b""), "search_index")
+    monkeypatch.setitem(api._clients, "mn", fake.client)
+    with pytest.raises(ToolError):
+        api.search_tables("retry")
+    assert api.search_tables("retry")

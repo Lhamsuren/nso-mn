@@ -7,15 +7,16 @@
     "url": "https://github.com/Lhamsuren/nso-mn",
     "source": "github"
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "remotes": [{"type": "streamable-http", "url": "https://mongoldata.cloud/mcp"}],
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "nso-mn",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "runtimeHint": "uvx",
       "runtimeArguments": [
-        {"type": "named", "name": "--from", "value": "nso-mn[mcp]==0.2.0"},
+        {"type": "named", "name": "--from", "value": "nso-mn[mcp]==0.3.0"},
         {"type": "positional", "value": "nso-mn-mcp"}
       ],
       "transport": {"type": "stdio"}

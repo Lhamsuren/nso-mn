@@ -169,6 +169,7 @@ class Client:
         max_attempts: int = 3, user_agent: str = _AGENT, transport: Transport | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic, cache: bool = True,
+        cache_max_bytes: int | None = None,
     ) -> None:
         if lang not in ("mn", "en"):
             raise ValueError("lang must be mn or en")
@@ -187,11 +188,29 @@ class Client:
 
         self._cache: dict[tuple[str, bytes | None], tuple[float, bytes]] = {}
         self._enabled = cache
+        self._cache_max_bytes = cache_max_bytes
+        self._cache_bytes = 0
 
     def clear_cache(self) -> None:
         """Discard cached responses without resetting the throttle."""
         with self._lock:
             self._cache.clear()
+            self._cache_bytes = 0
+
+    def _store(self, key: tuple[str, bytes | None], raw: bytes, ttl: int) -> None:
+        limit = self._cache_max_bytes
+        if limit is not None and len(raw) > limit // 4:
+            return
+        with self._lock:
+            now = self._clock()
+            stale = [k for k, (expiry, _) in self._cache.items() if expiry <= now or k == key]
+            for old in stale:
+                self._cache_bytes -= len(self._cache.pop(old)[1])
+            while limit is not None and self._cache_bytes + len(raw) > limit:
+                oldest = next(iter(self._cache))
+                self._cache_bytes -= len(self._cache.pop(oldest)[1])
+            self._cache[key] = now + ttl, raw
+            self._cache_bytes += len(raw)
 
     def _url(self, path: str) -> str:
         return self._base + "".join("/" + quote(p, safe="") for p in path.split("/") if p)
@@ -252,11 +271,7 @@ class Client:
 
             if self._enabled:
                 ttl = 900 if body else 3600 if isinstance(data, dict) else 86400
-                with self._lock:
-                    now = self._clock()
-                    for old in [k for k, (expiry, _) in self._cache.items() if expiry <= now]:
-                        del self._cache[old]
-                    self._cache[key] = now + ttl, raw
+                self._store(key, raw, ttl)
             return data
 
     def list(self, path: Path = "") -> list[Node]:

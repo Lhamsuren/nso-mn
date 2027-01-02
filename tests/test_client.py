@@ -253,3 +253,27 @@ def test_cli_selection(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFi
         assert cli.main(["get", CPI, "-s", "Суурь он=0", "--last", "3",
                          "--wide", "Бүлэг", *flags]) == 0
         assert "Хүнсний бараа, ундаа, ус" in capsys.readouterr().out
+
+
+def test_cache_max_bytes():
+    empty = (200, {}, b"[]")
+    fake = Fake(*([empty] * 6), cache_max_bytes=8)
+    # Reading a does not change insertion order. Adding e evicts a.
+    for key in "abcdaeba":
+        assert fake.client.search(key) == []
+    assert len(fake.calls) == 6
+    assert fake.client._cache_bytes == 8
+    fake.client.clear_cache()
+    assert fake.client._cache_bytes == 0
+    oversized = Fake(empty, empty, cache_max_bytes=7)
+    for _ in range(2):
+        oversized.client.search("q")
+    assert len(oversized.calls) == 2
+
+
+def test_cache_unbounded_default():
+    fake = Fake(*([[]] * 10))
+    for _ in range(2):
+        for i in range(10):
+            fake.client.search(str(i))
+    assert len(fake.calls) == 10

@@ -1,0 +1,10 @@
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!src/nso_mn/
+!src/nso_mn/*.py
+!src/nso_mn/py.typed
+!deploy/
+!deploy/constraints.txt

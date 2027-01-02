@@ -64,6 +64,24 @@ nso-mn get "Economy, environment/Consumer Price Index/DT_NSO_0600_001V3.px" -s "
 
 Omit `-o` to write CSV to stdout. CSV includes a UTF-8 BOM for Excel. Repeat `-s` to append categories. For embedded commas use `--select-json '{"Бүлэг":["Хүнсний бараа, ундаа, ус"]}'`. Add `--wide Бүлэг` to pivot values.
 
+## Use without installing
+
+Connect to `https://mongoldata.cloud/mcp` without an API key.
+
+- **Claude.ai** — Settings → Connectors → Add custom connector → enter the URL.
+- **ChatGPT** — Settings → Apps/Connectors → Developer mode → Create → enter the URL → No authentication. Availability depends on your plan.
+- **Claude Code** — run `claude mcp add --transport http nso-mn https://mongoldata.cloud/mcp`.
+
+The public service shares a daily limit across users. Keep requests small and use the local client for bulk downloads. The app caches queries and results in memory and logs timing and status without query text or IP addresses. Search terms and selections may reach NSO. Avoid sending sensitive information.
+
+This project is independent and is not affiliated with NSO. Credit NSO / 1212.mn for the data (CC BY 4.0).
+
+### Hosting
+
+Run `nso-mn-mcp --http` for local HTTP on `127.0.0.1:8000`. For deployment, build with `docker build -t nso-mn-mcp:0.3.0 .` and run `TAG=0.3.0 docker compose -f deploy/compose.yml up -d`. Configure host nginx to forward HTTPS requests for `/mcp` to `http://127.0.0.1:8292/mcp`, preserve the original Host and Origin, and disable access logging for this route. Check `/healthz` locally.
+
+Each process allows 5,000 result cache misses per UTC day by default. Set `NSO_MN_DAILY_MISSES` to adjust this. Restarts clear the counter and caches.
+
 ## Use with Claude / MCP
 
 Install uv and use Python 3.11+ for the MCP SDK. Add this to Claude Desktop's configuration and restart Claude.
@@ -91,7 +109,7 @@ Use `search_tables` with whole words in Mongolian or English, then `describe_tab
 
 ## Responsible use
 
-Reuse a client. In-memory cache lifetimes are 24 hours for listings and searches, one hour for metadata and 15 minutes for data. Use `client.clear_cache()` to refresh or `Client(cache=False)` to disable caching. Requests are spaced at least 1.1 seconds apart by default, with a minimum setting of one second per client. Network failures, HTTP 429 and 5xx responses trigger backoff with up to three attempts. Each response is limited to 50 MiB.
+Reuse a client. Set `Client(cache_max_bytes=32 << 20)` to limit cached response bodies to 32 MiB. By default there is no total byte limit. In-memory cache lifetimes are 24 hours for listings and searches, one hour for metadata and 15 minutes for data. Use `client.clear_cache()` to refresh or `Client(cache=False)` to disable caching. Requests are spaced at least 1.1 seconds apart by default, with a minimum setting of one second per client. Network failures, HTTP 429 and 5xx responses trigger backoff with up to three attempts. Each response is limited to 50 MiB.
 
 Above `max_cells=100_000`, the client splits POSTs along the largest remaining non-time dimension, then time if necessary. It merges the rows in memory in dimension order. Narrow your selection for large tables and lower the limit if the server rejects a large request.
 
